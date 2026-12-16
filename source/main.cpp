@@ -8,6 +8,7 @@
 #include <gx2/enum.h>
 #include <gx2/surface.h>
 #include <memory/mappedmemory.h>
+#include <padscore/kpad.h>
 #include <sysapp/title.h>
 #include <vpad/input.h>
 #include <wups.h>
@@ -18,6 +19,7 @@
 
 static_assert(GX2_SCAN_TARGET_TV == kScanTV && GX2_SCAN_TARGET_DRC == kScanDRC, "scan target values changed");
 static_assert(VPAD_BUTTON_X == kButtonX, "X button value changed");
+static_assert(WPAD_PRO_BUTTON_X == kKpadButtonX && WPAD_CLASSIC_BUTTON_X == kKpadButtonX, "KPAD X button value changed");
 
 WUPS_PLUGIN_NAME("HomeSwap");
 WUPS_PLUGIN_DESCRIPTION("Home on the TV, Mii plaza on the GamePad (Wii U Menu only)");
@@ -75,15 +77,17 @@ ON_APPLICATION_START()
     sX      = XTracker{}; // the menu always opens in its normal layout, so the cycle restarts in A
 }
 
-// What the plugin sees from the GamePad, saved to its config file (HomeSwap.json) when the first
+// What the plugin sees from the controllers, saved to its config file (HomeSwap.json) when the first
 // sample arrives and on every X press, so a misbehaving console can be checked over FTP.
 static int32_t sSeenCalls = 0;
 static int32_t sSeenTriggers = 0;
+static int32_t sSeenPadTriggers = 0; // X on a Pro or Classic Controller
 
 static void saveSeen()
 {
     WUPSStorageAPI::Store("seen_calls", sSeenCalls);
     WUPSStorageAPI::Store("seen_x_triggers", sSeenTriggers);
+    WUPSStorageAPI::Store("seen_pad_x_triggers", sSeenPadTriggers);
     WUPSStorageAPI::Store("seen_x_state", (int32_t) sX.state);
     WUPSStorageAPI::SaveStorage();
 }
@@ -111,6 +115,33 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         if (changed) {
             saveSeen();
         }
+    }
+    return result;
+}
+
+// The menu also swaps on the X of a Pro or Classic Controller, so those go through the same cycle.
+// KPADRead ends up here too.
+DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t size, KPADError *outError)
+{
+    const uint32_t result = real_KPADReadEx(chan, data, size, outError);
+    bool changed          = false;
+    for (uint32_t i = 0; data != nullptr && i < result && i < size; i++) {
+        const uint8_t ext = data[i].extensionType;
+        const bool pro    = ext == WPAD_EXT_PRO_CONTROLLER;
+        if (!pro && ext != WPAD_EXT_CLASSIC && ext != WPAD_EXT_MPLUS_CLASSIC) {
+            continue; // a Wii Remote has no X
+        }
+        uint32_t &hold    = pro ? data[i].pro.hold : data[i].classic.hold;
+        uint32_t &trigger = pro ? data[i].pro.trigger : data[i].classic.trigger;
+        uint32_t &release = pro ? data[i].pro.release : data[i].classic.release;
+        if (sInHome && (trigger & kKpadButtonX)) {
+            sSeenPadTriggers++;
+            changed = true;
+        }
+        trackX(sX, (uint64_t) OSTicksToMilliseconds(OSGetSystemTime()), sInHome, sConfigOpen, hold, trigger, release, kKpadButtonX);
+    }
+    if (changed) {
+        saveSeen();
     }
     return result;
 }
@@ -179,4 +210,5 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer,
 }
 
 WUPS_MUST_REPLACE(VPADRead, WUPS_LOADER_LIBRARY_VPAD, VPADRead);
+WUPS_MUST_REPLACE(KPADReadEx, WUPS_LOADER_LIBRARY_PADSCORE, KPADReadEx);
 WUPS_MUST_REPLACE(GX2CopyColorBufferToScanBuffer, WUPS_LOADER_LIBRARY_GX2, GX2CopyColorBufferToScanBuffer);

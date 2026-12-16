@@ -8,6 +8,9 @@ constexpr uint32_t kScanDRC = 1u << 2;
 // GamePad X button (value checked against wut with static_assert in main.cpp).
 constexpr uint32_t kButtonX = 0x2000;
 
+// X on a Pro or Classic Controller, read through KPAD (checked against wut in main.cpp).
+constexpr uint32_t kKpadButtonX = 0x0008;
+
 // What X does in the Wii U Menu. Each press moves to the next state: A -> B -> C -> A.
 //   PluginSwap (A): the plugin swaps the scan targets, so the TV streams the Home as the GamePad
 //                   draws it and the GamePad shows the Mii plaza.
@@ -51,25 +54,25 @@ struct XTracker {
     bool passToMenu    = false;
 };
 
-// Feeds one GamePad sample through the tracker. A fresh X press moves the state on once. Leaving
+// Feeds one controller sample through the tracker; xButton is that controller's X bit. A fresh X press moves the state on once. Leaving
 // A the plugin handles the press and hides X from the menu; leaving B or C the press is passed on,
 // so the menu runs its own swap. The decision holds for every copy, hold and release of that
 // press. Anywhere X is not ours, nothing changes.
-inline void trackX(XTracker &t, uint64_t nowMs, bool inHome, bool configOpen, uint32_t &hold, uint32_t &trigger, uint32_t &release)
+inline void trackX(XTracker &t, uint64_t nowMs, bool inHome, bool configOpen, uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton = kButtonX)
 {
     if (!xIsOurs(inHome, configOpen)) {
         return;
     }
-    if ((trigger & kButtonX) && (!t.havePress || nowMs - t.lastPress >= kPressDebounceMs)) {
+    if ((trigger & xButton) && (!t.havePress || nowMs - t.lastPress >= kPressDebounceMs)) {
         t.havePress  = true;
         t.lastPress  = nowMs;
         t.passToMenu = t.state != XState::PluginSwap;
         t.state      = nextXState(t.state);
     }
     if (!t.passToMenu) {
-        hold &= ~kButtonX;
-        trigger &= ~kButtonX;
-        release &= ~kButtonX;
+        hold &= ~xButton;
+        trigger &= ~xButton;
+        release &= ~xButton;
     }
 }
 
