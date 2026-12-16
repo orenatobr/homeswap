@@ -97,6 +97,22 @@ int main()
         assert(t.state == XState::PluginSwap && hold == kButtonX && trigger == kButtonX);
     }
 
+    // A Pro or Classic Controller reports X in its own bit. It drives the same cycle, so a press
+    // there cannot make the menu swap behind the plugin's back (which left only two layouts).
+    {
+        XTracker t;
+        const XState expected[] = {XState::Original, XState::NativeSwap, XState::PluginSwap};
+        for (int press = 0; press < 3; press++) {
+            uint32_t hold = kKpadButtonX, trigger = kKpadButtonX, release = 0;
+            trackX(t, 1000 * press, true, false, hold, trigger, release, kKpadButtonX);
+            assert(t.state == expected[press]);
+            assert((trigger == 0) == (press == 0)); // hidden leaving A, passed leaving B and C
+        }
+        uint32_t hold = kButtonX, trigger = kButtonX, release = 0; // the GamePad's bit means nothing here
+        trackX(t, 9000, true, false, hold, trigger, release, kKpadButtonX);
+        assert(t.state == XState::PluginSwap && trigger == kButtonX);
+    }
+
     // One scratch buffer is reused across frames while it is big enough and aligned enough.
     assert(canReuseScratch(8192, 256, 8192, 256));   // same size
     assert(canReuseScratch(8192, 256, 2048, 256));   // smaller request fits
