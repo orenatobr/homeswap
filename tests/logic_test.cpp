@@ -113,42 +113,88 @@ int main()
         assert(t.state == XState::PluginSwap && trigger == kButtonX);
     }
 
-    // trackX reports the presses it hands to the menu, once each, so the plugin can remember that
-    // the menu is left swapped: B -> C leaves it swapped, C -> A puts it back.
+    // The Home grid is recognised by two icons of its footer, whatever the shade the screen gives.
+    assert(isHomeGrid(0xFFAC00FF, 0x0059FFFF));
+    assert(isHomeGrid(0xF0B810FF, 0x1060F0FF));      // a little off still counts
+    assert(!isHomeGrid(0xFFAC00FF, 0xDEDEDEFF));     // one icon alone does not
+    assert(!isHomeGrid(0xDEDEDEFF, 0x0059FFFF));
+    assert(!isHomeGrid(0xC1CFCBFF, 0xDFECEBFF));     // the Mii plaza
+
+    // Normal: the menu draws the grid for the GamePad. Swapped: it draws it for the TV.
+    assert(layoutOf(false, true) == Layout::Normal);
+    assert(layoutOf(true, false) == Layout::Swapped);
+    assert(layoutOf(false, false) == Layout::Unknown); // loading, or mid animation
+    assert(layoutOf(true, true) == Layout::Unknown);
+
+    // Nothing runs unless the menu has just started.
     {
-        XTracker t;
-        bool menuSwapped = false;
-        const bool expected[] = {false, true, false}; // after A -> B, B -> C and C -> A
-        for (int press = 0; press < 3; press++) {
-            for (int copy = 0; copy < 3; copy++) {
-                uint32_t hold = kButtonX, trigger = kButtonX, release = 0;
-                if (trackX(t, 1000 * press + copy, true, false, hold, trigger, release)) {
-                    menuSwapped = !menuSwapped;
-                }
-            }
-            assert(menuSwapped == expected[press]);
-        }
+        LayoutSync idle;
+        syncSaw(idle, Layout::Swapped, 0);
+        assert(syncStep(idle, 0) == Inject::None && !syncOwnsX(idle) && !syncHoldsSwap(idle));
     }
 
-    // The menu keeps its swap across reboots. When it starts swapped, the plugin waits for the
-    // menu to settle, then presses X for it once: press, hold, release.
+    // A normal start: two readings in a row end it, and no X is ever sent.
     {
-        MenuRestore idle;
-        assert(restoreStep(idle, 0) == Inject::None);
+        LayoutSync s{true};
+        syncSaw(s, Layout::Unknown, 0);
+        syncSaw(s, Layout::Normal, 250);
+        assert(syncOwnsX(s));
+        syncSaw(s, Layout::Normal, 500);
+        assert(!s.active && !syncOwnsX(s) && syncStep(s, 600) == Inject::None);
+    }
 
-        MenuRestore r{true};
-        assert(!restoreOwnsX(r));                       // the GamePad has not been read yet
-        assert(restoreStep(r, 100) == Inject::None);    // first read starts the clock
-        assert(restoreOwnsX(r));                        // the user's X cannot interfere now
-        assert(restoreStep(r, 100 + kRestoreDelayMs - 1) == Inject::None);
-        const uint64_t at = 100 + kRestoreDelayMs;
-        assert(restoreStep(r, at) == Inject::Press);
-        for (uint32_t i = 1; i < kRestoreHoldReads; i++) {
-            assert(restoreStep(r, at + i) == Inject::Hold);
+    // A swapped start: two readings, one press (press, hold, release), a pause for the menu to
+    // animate, then it is read again.
+    {
+        LayoutSync s{true};
+        syncSaw(s, Layout::Swapped, 0);
+        assert(syncHoldsSwap(s));                        // the TV keeps the Home meanwhile
+        assert(syncStep(s, 10) == Inject::None);         // once is not enough
+        syncSaw(s, Layout::Swapped, 250);
+        assert(syncStep(s, 260) == Inject::Press);
+        for (uint32_t i = 1; i < kPressHoldReads; i++) {
+            assert(syncStep(s, 260 + i) == Inject::Hold);
         }
-        assert(restoreStep(r, at + 1000) == Inject::Release);
-        assert(!r.pending && !restoreOwnsX(r));
-        assert(restoreStep(r, at + 2000) == Inject::None);
+        assert(syncStep(s, 400) == Inject::Release);
+        syncSaw(s, Layout::Swapped, 500);                // still animating: ignored
+        syncSaw(s, Layout::Swapped, 750);
+        assert(syncStep(s, 760) == Inject::None);
+        syncSaw(s, Layout::Normal, 800);                 // the swap shows: stop holding ours
+        assert(!syncHoldsSwap(s));
+        syncSaw(s, Layout::Normal, 400 + kPressSettleMs);
+        syncSaw(s, Layout::Normal, 400 + kPressSettleMs + 250);
+        assert(!s.active && s.presses == 1);
+    }
+
+    // A menu that ignores the press gets it again, a few times at most.
+    {
+        LayoutSync s{true};
+        uint64_t now = 0;
+        for (int i = 0; i < 200 && s.active; i++, now += kSampleMs) {
+            syncSaw(s, Layout::Swapped, now);
+            while (syncStep(s, now) != Inject::None && s.reads > 0) {
+            }
+        }
+        assert(!s.active && s.presses == kMaxPresses);
+    }
+
+    // A screen that is never recognised ends the check, so X is not held back for good.
+    {
+        LayoutSync s{true};
+        syncSaw(s, Layout::Unknown, 100);
+        syncSaw(s, Layout::Unknown, 100 + kSyncGiveUpMs - 1);
+        assert(s.active);
+        syncSaw(s, Layout::Unknown, 100 + kSyncGiveUpMs);
+        assert(!s.active);
+    }
+
+    // A press that never went out (GamePad off) is dropped with the check, not sent later.
+    {
+        LayoutSync s{true};
+        syncSaw(s, Layout::Swapped, 0);
+        syncSaw(s, Layout::Swapped, 250);
+        syncSaw(s, Layout::Swapped, kSyncGiveUpMs);
+        assert(!s.active && syncStep(s, kSyncGiveUpMs + 1) == Inject::None);
     }
 
     // What each step does to a sample; other buttons are left alone.
