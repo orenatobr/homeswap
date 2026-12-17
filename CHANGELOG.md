@@ -2,10 +2,18 @@
 
 All notable changes to HomeSwap are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.5] - 2026-12-16
+
+### Fixed
+- **The first screen layout is right again after a reboot in the third one.** The Wii U Menu keeps its own X swap across reboots. A reboot while in C started the plugin in A on top of a swapped menu: the TV showed the Mii plaza instead of the streamed Home, and pressing X could not fix it. The plugin now remembers that the menu was left swapped and presses X for it once, about 15 seconds after the menu starts. Until then X does nothing. This was present since 0.4.0. Checked on a console with a Pro Controller: after a reboot from C the TV first shows the Mii plaza, then the streamed Home comes back by itself. Opening an app from C and returning was not tried, and neither was the new menu item.
+
+### Added
+- "Menu left swapped (fixed at next start)" in the plugin menu, to recover by hand, and `menu_swapped` in `HomeSwap.json`.
+
 ## [0.4.4] - 2026-12-16
 
 ### Fixed
-- **X on a Pro Controller or Classic Controller now runs the same three-layout cycle as the GamePad.** Until v0.4.3 the plugin only read the GamePad, so an X on those controllers went straight to the Wii U Menu. The menu swapped by itself while the plugin stayed in its first layout, and only two layouts showed. Validated on a console with a Pro Controller: A, B, C and back to A. The Classic Controller path is the same code but was not tried on hardware.
+- **X on a Pro Controller or Classic Controller now runs the same three-layout cycle as the GamePad.** Until v0.4.3 the plugin only read the GamePad, so an X on those controllers went straight to the Wii U Menu. The menu swapped by itself while the plugin stayed in its first layout, and only two layouts showed. The cycle was checked with a Pro Controller. A reboot in C still started with the wrong layout (fixed in 0.4.5). The Classic Controller path was not tried on hardware.
 
 ### Added
 - `seen_pad_x_triggers` in `HomeSwap.json`, the count of X presses read from a Pro or Classic Controller.
@@ -57,6 +65,7 @@ Superseded by 0.4.3. It did not fix the X cycle.
 ### Added
 - The Home shows on the TV and the Mii plaza on the GamePad, only in the Wii U Menu.
 
+[0.4.5]: https://github.com/orenatobr/homeswap/releases/tag/v0.4.5
 [0.4.4]: https://github.com/orenatobr/homeswap/releases/tag/v0.4.4
 [0.4.3]: https://github.com/orenatobr/homeswap/releases/tag/v0.4.3
 [0.4.2]: https://github.com/orenatobr/homeswap/releases/tag/v0.4.2

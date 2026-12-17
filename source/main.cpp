@@ -23,7 +23,7 @@ static_assert(WPAD_PRO_BUTTON_X == kKpadButtonX && WPAD_CLASSIC_BUTTON_X == kKpa
 
 WUPS_PLUGIN_NAME("HomeSwap");
 WUPS_PLUGIN_DESCRIPTION("Home on the TV, Mii plaza on the GamePad (Wii U Menu only)");
-WUPS_PLUGIN_VERSION("v0.4.4");
+WUPS_PLUGIN_VERSION("v0.4.5");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -33,6 +33,8 @@ static bool sEnabled    = true;
 static bool sConfigOpen = false; // keep the Aroma config menu on its usual screens
 static bool sInHome     = false;
 static XTracker sX; // X in the Home cycles the three screen layouts; not saved, so every boot starts in A
+static bool sMenuSwapped = false; // the menu's own X swap is on; saved, because the menu keeps it too
+static MenuRestore sRestore;
 static uint64_t sMenuTitleId = 0;
 
 static void enabledChanged(ConfigItemBoolean *, bool value)
@@ -41,12 +43,19 @@ static void enabledChanged(ConfigItemBoolean *, bool value)
     WUPSStorageAPI::Store("enabled", value);
 }
 
+static void menuSwappedChanged(ConfigItemBoolean *, bool value)
+{
+    sMenuSwapped = value;
+    WUPSStorageAPI::Store("menu_swapped", value);
+}
+
 static WUPSConfigAPICallbackStatus configOpened(WUPSConfigCategoryHandle rootHandle)
 {
     sConfigOpen = true;
     WUPSConfigCategory root(rootHandle);
     try {
         root.add(WUPSConfigItemBoolean::Create("enabled", "Home on the TV (Wii U Menu only)", true, sEnabled, enabledChanged));
+        root.add(WUPSConfigItemBoolean::Create("menu_swapped", "Menu left swapped (fixed at next start)", false, sMenuSwapped, menuSwappedChanged));
     } catch (...) {
         return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
     }
@@ -68,13 +77,15 @@ INITIALIZE_PLUGIN()
         OSReport("HomeSwap: failed to init config api\n");
     }
     WUPSStorageAPI::GetOrStoreDefault("enabled", sEnabled, true);
+    WUPSStorageAPI::GetOrStoreDefault("menu_swapped", sMenuSwapped, false);
     WUPSStorageAPI::SaveStorage();
 }
 
 ON_APPLICATION_START()
 {
     sInHome = OSGetTitleID() == sMenuTitleId;
-    sX      = XTracker{}; // the menu always opens in its normal layout, so the cycle restarts in A
+    sX       = XTracker{}; // the cycle restarts in A
+    sRestore = MenuRestore{sInHome && sEnabled && sMenuSwapped};
 }
 
 // What the plugin sees from the controllers, saved to its config file (HomeSwap.json) when the first
@@ -89,7 +100,25 @@ static void saveSeen()
     WUPSStorageAPI::Store("seen_x_triggers", sSeenTriggers);
     WUPSStorageAPI::Store("seen_pad_x_triggers", sSeenPadTriggers);
     WUPSStorageAPI::Store("seen_x_state", (int32_t) sX.state);
+    WUPSStorageAPI::Store("menu_swapped", sMenuSwapped);
     WUPSStorageAPI::SaveStorage();
+}
+
+static uint64_t nowMs()
+{
+    return (uint64_t) OSTicksToMilliseconds(OSGetSystemTime());
+}
+
+// One controller sample: the cycle takes the press, unless the restore is using X right now.
+static void feedX(uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton)
+{
+    if (sInHome && restoreOwnsX(sRestore)) {
+        hideButton(xButton, hold, trigger, release);
+        return;
+    }
+    if (trackX(sX, nowMs(), sInHome, sConfigOpen, hold, trigger, release, xButton)) {
+        sMenuSwapped = !sMenuSwapped;
+    }
 }
 
 DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError)
@@ -110,7 +139,17 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
                 sSeenTriggers++;
                 changed = true;
             }
-            trackX(sX, (uint64_t) OSTicksToMilliseconds(OSGetSystemTime()), sInHome, sConfigOpen, buffers[i].hold, buffers[i].trigger, buffers[i].release);
+            feedX(buffers[i].hold, buffers[i].trigger, buffers[i].release, kButtonX);
+        }
+        if (sInHome && !sConfigOpen) {
+            const Inject inject = restoreStep(sRestore, nowMs());
+            for (int32_t i = 0; i < result; i++) {
+                applyInject(inject, buffers[i].hold, buffers[i].trigger, buffers[i].release);
+            }
+            if (inject == Inject::Press) {
+                sMenuSwapped = false;
+                changed      = true;
+            }
         }
         if (changed) {
             saveSeen();
@@ -138,7 +177,7 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
             sSeenPadTriggers++;
             changed = true;
         }
-        trackX(sX, (uint64_t) OSTicksToMilliseconds(OSGetSystemTime()), sInHome, sConfigOpen, hold, trigger, release, kKpadButtonX);
+        feedX(hold, trigger, release, kKpadButtonX);
     }
     if (changed) {
         saveSeen();

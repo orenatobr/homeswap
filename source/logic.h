@@ -58,21 +58,93 @@ struct XTracker {
 // A the plugin handles the press and hides X from the menu; leaving B or C the press is passed on,
 // so the menu runs its own swap. The decision holds for every copy, hold and release of that
 // press. Anywhere X is not ours, nothing changes.
-inline void trackX(XTracker &t, uint64_t nowMs, bool inHome, bool configOpen, uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton = kButtonX)
+// Returns true when a fresh press was handed to the menu, so the menu's swap flipped.
+inline bool trackX(XTracker &t, uint64_t nowMs, bool inHome, bool configOpen, uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton = kButtonX)
 {
     if (!xIsOurs(inHome, configOpen)) {
-        return;
+        return false;
     }
+    bool handedToMenu = false;
     if ((trigger & xButton) && (!t.havePress || nowMs - t.lastPress >= kPressDebounceMs)) {
         t.havePress  = true;
         t.lastPress  = nowMs;
         t.passToMenu = t.state != XState::PluginSwap;
         t.state      = nextXState(t.state);
+        handedToMenu = t.passToMenu;
     }
     if (!t.passToMenu) {
         hold &= ~xButton;
         trigger &= ~xButton;
         release &= ~xButton;
+    }
+    return handedToMenu;
+}
+
+inline void hideButton(uint32_t button, uint32_t &hold, uint32_t &trigger, uint32_t &release)
+{
+    hold &= ~button;
+    trigger &= ~button;
+    release &= ~button;
+}
+
+// The Wii U Menu keeps its own X swap across reboots, while the plugin starts in A, which needs
+// the menu unswapped. So when the menu was left swapped, the plugin presses X for it once, on the
+// GamePad samples. The delay lets the menu finish loading before it gets the press: on a console
+// a press sent 15 s after the menu starts works, and one sent at 5 s did not fix the layout.
+constexpr uint64_t kRestoreDelayMs   = 15000;
+constexpr uint32_t kRestoreHoldReads = 8; // reads with X down, the trigger read included
+
+struct MenuRestore {
+    bool pending   = false;
+    bool haveStart = false;
+    uint64_t start = 0;
+    uint32_t reads = 0;
+};
+
+enum class Inject : uint8_t { None, Press, Hold, Release };
+
+// Call once per successful GamePad read in the Home. Says what to add to the samples of that read.
+inline Inject restoreStep(MenuRestore &r, uint64_t nowMs)
+{
+    if (!r.pending) {
+        return Inject::None;
+    }
+    if (!r.haveStart) {
+        r.haveStart = true;
+        r.start     = nowMs;
+    }
+    if (nowMs - r.start < kRestoreDelayMs) {
+        return Inject::None;
+    }
+    if (r.reads == kRestoreHoldReads) {
+        r.pending = false;
+        return Inject::Release;
+    }
+    return r.reads++ == 0 ? Inject::Press : Inject::Hold;
+}
+
+// While the restore is running the user's X is dropped, so it cannot flip the menu in between.
+// Before the first GamePad read it is not: without a GamePad there is nothing to restore with.
+inline bool restoreOwnsX(const MenuRestore &r)
+{
+    return r.pending && r.haveStart;
+}
+
+inline void applyInject(Inject inject, uint32_t &hold, uint32_t &trigger, uint32_t &release)
+{
+    switch (inject) {
+    case Inject::Press:
+        hold |= kButtonX;
+        trigger |= kButtonX;
+        break;
+    case Inject::Hold:
+        hold |= kButtonX;
+        break;
+    case Inject::Release:
+        release |= kButtonX;
+        break;
+    case Inject::None:
+        break;
     }
 }
 
