@@ -5,7 +5,7 @@ All notable changes to HomeSwap are listed here. The format follows [Keep a Chan
 ## [0.4.6] - 2026-12-17
 
 ### Changed
-- **Every menu start begins with the streamed Home, whatever the screens were before.** The plugin now reads what the menu draws for each screen instead of trusting the bit that v0.4.5 saved. While the menu is swapped it holds its own swap and presses X for it, with no fixed 15 second wait. X does nothing until the screens have been read, or until the plugin gives up after 30 seconds. Checked on a console: two normal boots showed the streamed Home from the first Home frame, with no press sent. After a boot with the menu left swapped on purpose (a debug build), one press brought the streamed Home back about a second after the Home first appeared.
+- **Every menu start begins with the streamed Home, whatever the screens were before.** The plugin now reads what the menu draws for each screen instead of trusting the bit that v0.4.5 saved. While the menu is swapped it holds its own swap and presses X for it, with no fixed 15 second wait. X does nothing until the screens have been read, or until the plugin gives up after 30 seconds. Checked on a console: two normal boots showed the streamed Home from the first Home frame, with no press sent. After a boot with the menu left swapped on purpose (a debug build), one press brought the streamed Home back about a second after the Home first appeared. With the release build, a reboot from the third layout and coming back from an app opened in it both ended in the streamed Home.
 
 ### Removed
 - "Menu left swapped (fixed at next start)" in the plugin menu and the `menu_swapped` key. An old key left in `HomeSwap.json` is ignored.
