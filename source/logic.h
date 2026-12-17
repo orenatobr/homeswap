@@ -89,8 +89,9 @@ inline void hideButton(uint32_t button, uint32_t &hold, uint32_t &trigger, uint3
 
 // The Wii U Menu keeps its own X swap across reboots, while the plugin starts in A, which needs
 // the menu unswapped. So when the menu was left swapped, the plugin presses X for it once, on the
-// GamePad samples. The delay lets the menu finish loading before it gets the press.
-constexpr uint64_t kRestoreDelayMs   = 5000;
+// GamePad samples. The delay lets the menu finish loading before it gets the press: on a console
+// a press sent 15 s after the menu starts works, and one sent at 5 s did not fix the layout.
+constexpr uint64_t kRestoreDelayMs   = 15000;
 constexpr uint32_t kRestoreHoldReads = 8; // reads with X down, the trigger read included
 
 struct MenuRestore {

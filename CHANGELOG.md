@@ -5,7 +5,7 @@ All notable changes to HomeSwap are listed here. The format follows [Keep a Chan
 ## [0.4.5] - 2026-12-16
 
 ### Fixed
-- **The first screen layout is right again after a reboot in the third one.** The Wii U Menu keeps its own X swap across reboots. A reboot while in C started the plugin in A on top of a swapped menu: the TV showed the Mii plaza instead of the streamed Home, and pressing X could not fix it. The plugin now remembers that the menu was left swapped and presses X for it once, about 5 seconds after the menu starts. This was present since 0.4.0.
+- **The first screen layout is right again after a reboot in the third one.** The Wii U Menu keeps its own X swap across reboots. A reboot while in C started the plugin in A on top of a swapped menu: the TV showed the Mii plaza instead of the streamed Home, and pressing X could not fix it. The plugin now remembers that the menu was left swapped and presses X for it once, about 15 seconds after the menu starts. Until then X does nothing. This was present since 0.4.0.
 
 ### Added
 - "Menu left swapped (fixed at next start)" in the plugin menu, to recover by hand, and `menu_swapped` in `HomeSwap.json`.
