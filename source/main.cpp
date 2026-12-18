@@ -51,12 +51,19 @@ static void enabledChanged(ConfigItemBoolean *, bool value)
     WUPSStorageAPI::Store("enabled", value);
 }
 
+static void nativeChanged(ConfigItemBoolean *, bool value)
+{
+    sHome.nativeOnOther = value;
+    WUPSStorageAPI::Store("native_on_other", value);
+}
+
 static WUPSConfigAPICallbackStatus configOpened(WUPSConfigCategoryHandle rootHandle)
 {
     sConfigOpen = true;
     WUPSConfigCategory root(rootHandle);
     try {
         root.add(WUPSConfigItemBoolean::Create("enabled", "Home on the TV (Wii U Menu only)", true, sEnabled, enabledChanged));
+        root.add(WUPSConfigItemBoolean::Create("native_on_other", "Pro/Wii Remote: the menu's own TV Home", true, sHome.nativeOnOther, nativeChanged));
     } catch (...) {
         return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
     }
@@ -67,6 +74,8 @@ static void configClosed()
 {
     WUPSStorageAPI::SaveStorage();
     sConfigOpen = false;
+    // The setting may need the menu in the other layout: have it drawn (nothing happens before a controller is seen).
+    syncStart(sSync, sInHome && sEnabled ? wantedLayout(sHome) : Layout::Unknown);
 }
 
 INITIALIZE_PLUGIN()
@@ -78,6 +87,7 @@ INITIALIZE_PLUGIN()
         OSReport("HomeSwap: failed to init config api\n");
     }
     WUPSStorageAPI::GetOrStoreDefault("enabled", sEnabled, true);
+    WUPSStorageAPI::GetOrStoreDefault("native_on_other", sHome.nativeOnOther, true);
     int32_t at = 0, pad = 0; // an unreadable value means no place yet
     WUPSStorageAPI::GetOrStoreDefault("seen_home_at", at, 0);
     WUPSStorageAPI::GetOrStoreDefault("seen_pad", pad, 0);

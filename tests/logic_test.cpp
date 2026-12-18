@@ -31,6 +31,19 @@ int main()
     assert(wantedLayout(otherOnPad) == Layout::Normal);
     assert(wantedLayout(HomeState{}) == Layout::Unknown);
 
+    // Setting "native on other" off: the Pro, Classic and Wii Remote use the plugin's swap like the
+    // GamePad, so the menu stays normal and no X is ever pressed for it.
+    {
+        HomeState h{Pad::Other, HomeAt::OnTv};
+        h.nativeOnOther = false;
+        assert(shouldSwap(true, h));
+        assert(wantedLayout(h) == Layout::Normal);
+        h.at = HomeAt::OnGamePad;
+        assert(!shouldSwap(true, h) && wantedLayout(h) == Layout::Normal);
+        HomeState on{Pad::Other, HomeAt::OnTv};          // the default keeps the menu's own swap
+        assert(on.nativeOnOther && !shouldSwap(true, on) && wantedLayout(on) == Layout::Swapped);
+    }
+
     assert(swappedTarget(true, kScanTV) == kScanDRC);
     assert(swappedTarget(true, kScanDRC) == kScanTV);
     assert(swappedTarget(false, kScanTV) == kScanTV);

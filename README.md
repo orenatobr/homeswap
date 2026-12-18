@@ -24,7 +24,7 @@ The plugin watches which controller you use in the Wii U Menu and puts the Home 
 - X is untouched in games, in other apps and while the plugin menu is open. X only moves the screens: the plugin never locks a controller.
 
 ## Settings
-Open the Aroma plugin menu (L + Down + Minus). The only item is "Home on the TV (Wii U Menu only)". While that menu is open the swap is off, so the menu shows on its usual screens.
+Open the Aroma plugin menu (L + Down + Minus). Two items: "Home on the TV (Wii U Menu only)" turns the plugin off, and "Pro/Wii Remote: the menu's own TV Home" (on by default) picks how the Home gets to the TV for those controllers. Off, they use the plugin's swap like the GamePad: instant, but the TV always shows the GamePad's picture. While the menu is open the swap is off, so the Home shows on its usual screens.
 
 ## How it works
 The plugin hooks `VPADRead` (GamePad) and `KPADReadEx` (Pro, Classic and Wii Remote) to see which controller is used and to catch X, and `GX2CopyColorBufferToScanBuffer` to swap the TV and GamePad scan targets, but only when the running title is the Wii U Menu (`OSGetTitleID()` equals the title id from `_SYSGetSystemApplicationTitleId(SYSTEM_APP_ID_WII_U_MENU)`). Anti-aliased buffers are resolved first, as SwipSwapMe does. When the menu has to be put in a layout, the same hook copies both screens to memory a few times a second and looks for two icons of the Home grid footer: the grid drawn for the GamePad means the menu is normal, drawn for the TV means it is swapped. If it cannot tell within 30 seconds it gives up and leaves the screens as they are. The decision logic lives in `source/logic.h` and has a host test.

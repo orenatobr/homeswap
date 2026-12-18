@@ -41,6 +41,9 @@ struct HomeState {
     uint64_t changed = 0; // when the controller last changed
     uint64_t lastPress = 0;
     bool havePress   = false;
+    // The Home on the TV for a Pro, Classic or Wii Remote comes from the menu's own swap (true), or from
+    // the plugin's swap like the GamePad's (false: instant, but always the GamePad's picture).
+    bool nativeOnOther = true;
 };
 
 // In the Wii U Menu, enabled, with the config menu closed, the plugin owns the controllers' X and
@@ -53,7 +56,7 @@ inline bool isOurs(bool enabled, bool configOpen, bool inHome)
 // The swap only runs when the plugin is ours and the Home is on the TV with the GamePad in use.
 inline bool shouldSwap(bool ours, const HomeState &h)
 {
-    return ours && h.at == HomeAt::OnTv && h.pad == Pad::GamePad;
+    return ours && h.at == HomeAt::OnTv && (h.pad == Pad::GamePad || (h.pad == Pad::Other && !h.nativeOnOther));
 }
 
 // What the menu has to draw for the Home to be where the state says; Unknown: leave it alone.
@@ -62,7 +65,7 @@ inline Layout wantedLayout(const HomeState &h)
     if (h.at == HomeAt::Untouched) {
         return Layout::Unknown;
     }
-    return h.at == HomeAt::OnTv && h.pad == Pad::Other ? Layout::Swapped : Layout::Normal;
+    return h.at == HomeAt::OnTv && h.pad == Pad::Other && h.nativeOnOther ? Layout::Swapped : Layout::Normal;
 }
 
 // A controller was used. When it is not the one in use, the Home goes to the TV for it, unless the
