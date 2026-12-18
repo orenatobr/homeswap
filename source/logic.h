@@ -153,7 +153,8 @@ enum class Inject : uint8_t { None, Press, Hold, Release };
 
 struct LayoutSync {
     Layout want          = Layout::Unknown; // the layout the menu has to draw
-    Layout known         = Layout::Unknown; // what the last check confirmed; Unknown while a press moves it
+    Layout known         = Layout::Unknown; // what the menu is known to draw; Unknown while a press moves it
+    bool readOnly        = false;           // only learn what the menu draws, never press
     bool active          = false;
     bool started         = false;
     uint64_t start       = 0;
@@ -166,18 +167,21 @@ struct LayoutSync {
 };
 
 // Starts (or retargets) the check. A press already going out finishes, and the pause for the menu's
-// animation still counts, so a quick change of mind cannot press into a moving menu.
-inline void syncStart(LayoutSync &s, Layout want)
+// animation still counts for the readings. readOnly only learns what the menu draws (used at boot,
+// when nothing may change).
+inline void syncStart(LayoutSync &s, Layout want, bool readOnly = false)
 {
     s.want        = want;
+    s.readOnly    = readOnly;
     s.active      = want != Layout::Unknown;
     s.started     = false;
     s.last        = Layout::Unknown;
     s.pressWanted = false;
     s.presses     = 0;
     // The menu is known to draw the other layout: press now instead of reading it twice first. If the
-    // guess is wrong the readings that follow notice it and press again.
-    if (s.active && s.known != Layout::Unknown && s.known != want) {
+    // guess is wrong the readings that follow notice it and press again. A press going out blocks
+    // this (known is Unknown then), so no press goes into a moving menu.
+    if (s.active && !readOnly && s.known != Layout::Unknown && s.known != want) {
         s.pressWanted = true;
     }
 }
@@ -201,6 +205,11 @@ inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
         s.known       = Layout::Unknown;
         return;
     }
+    // The first reading of the wanted layout confirms it, even inside the pause for the animation
+    // (it lands about half a second after the press), so the next X does not wait out the pause.
+    if (seen == s.want && s.reads == 0 && !s.pressWanted) {
+        s.known = seen;
+    }
     if (s.pressWanted || s.reads > 0 || nowMs < s.settleUntil) {
         return;
     }
@@ -209,11 +218,11 @@ inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
     if (!twice || seen == Layout::Unknown) {
         return;
     }
-    if (seen != s.want && s.presses < kMaxPresses) {
+    if (seen != s.want && s.presses < kMaxPresses && !s.readOnly) {
         s.pressWanted = true;
     } else {
         s.active = false;
-        s.known  = seen == s.want ? seen : Layout::Unknown;
+        s.known  = s.readOnly || seen == s.want ? seen : Layout::Unknown;
     }
 }
 

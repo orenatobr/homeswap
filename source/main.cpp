@@ -26,7 +26,7 @@ static_assert(WPAD_PRO_BUTTON_X == kKpadButtonX && WPAD_CLASSIC_BUTTON_X == kKpa
 
 WUPS_PLUGIN_NAME("HomeSwap");
 WUPS_PLUGIN_DESCRIPTION("Home on the TV, Mii plaza on the GamePad (Wii U Menu only)");
-WUPS_PLUGIN_VERSION("v0.5.0");
+WUPS_PLUGIN_VERSION("v0.5.1");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -92,9 +92,10 @@ ON_APPLICATION_START()
 {
     sInHome = OSGetTitleID() == sMenuTitleId;
     // Nothing is changed at boot: the menu keeps its own swap, and the plugin its place from the file.
-    // Coming back from an app the placed Home is checked once, in case the menu forgot its swap.
+    // At boot the plugin only reads what the menu draws, so the first X can press at once. Coming
+    // back from an app the placed Home is checked, in case the menu forgot its swap.
     sSync.known = Layout::Unknown; // an app may have left the menu in either layout
-    syncStart(sSync, sInHome && sEnabled && !sFirstStart ? wantedLayout(sHome) : Layout::Unknown);
+    syncStart(sSync, sInHome && sEnabled ? wantedLayout(sHome) : Layout::Unknown, sFirstStart);
     sFirstStart = false;
 }
 
@@ -104,8 +105,9 @@ static int32_t sSeenCalls = 0;
 static int32_t sSeenTriggers = 0;
 static int32_t sSeenPadTriggers = 0; // X on a Pro or Classic Controller
 
-// How long a move of the Home to the menu's own swap took, in ms, for the same file: from X to the
-// press going out, and from the press until a reading shows the wanted layout (reading every 250 ms).
+// How long the last move of the Home to the menu's own swap took, in ms, for the same file: from X
+// to the press going out (about 0 with a known layout), and from the press until a reading shows the
+// wanted layout (reading every 250 ms).
 static uint64_t sFlipAt   = 0;
 static uint64_t sPressAt  = 0;
 static uint64_t sLandedAt = 0;

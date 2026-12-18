@@ -2,6 +2,14 @@
 
 All notable changes to HomeSwap are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-18
+
+### Fixed
+- **X on a Pro, Classic Controller or Wii Remote moves the Home faster.** The menu's own swap used to wait for two screen readings, 250 ms apart, before the plugin pressed X for it. Measured on a console, that wait was 970 ms of the 1.5 s the move took; the menu's own animation took 513 ms. The plugin now keeps what it knows of the menu's layout: it reads it once at boot (reading only, nothing is pressed) and confirms it after each move, so the next X presses at once. A wrong guess is caught by the readings that follow and pressed again.
+
+### Added
+- `seen_flip_to_press_ms` and `seen_press_to_layout_ms` in `HomeSwap.json`: the last move's wait before the press and the time until the screens showed the new layout.
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed

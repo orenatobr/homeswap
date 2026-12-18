@@ -279,6 +279,52 @@ int main()
         syncSaw(s, Layout::Normal, 200 + kPressSettleMs + 250);
         assert(s.pressWanted && s.presses == 1);
     }
+    // The layout is confirmed by the first reading that shows the wanted one, not only after the pause
+    // for the animation, so a second X soon after the first presses at once too.
+    {
+        LayoutSync s;
+        s.known = Layout::Normal;
+        syncStart(s, Layout::Swapped);
+        assert(syncStep(s, 0) == Inject::Press && s.known == Layout::Unknown);
+        for (uint32_t i = 1; i < kPressHoldReads; i++) syncStep(s, i);
+        assert(syncStep(s, 130) == Inject::Release);
+        syncSaw(s, Layout::Swapped, 130 + 500);          // landed, inside the pause
+        assert(s.known == Layout::Swapped);
+        syncStart(s, Layout::Normal);                    // X again, well before the pause ends
+        assert(syncStep(s, 900) == Inject::Press);
+    }
+    // A reading taken while a press is going out says nothing about where the menu ends up.
+    {
+        LayoutSync s;
+        s.known = Layout::Normal;
+        syncStart(s, Layout::Swapped);
+        assert(syncStep(s, 0) == Inject::Press);
+        syncSaw(s, Layout::Swapped, 50);                 // the old layout of a wrong guess, mid press
+        assert(s.known == Layout::Unknown);
+    }
+
+    // A read-only check (the first menu start after boot) only learns what the menu draws: it never
+    // presses, even when it differs from the wanted layout, and what it saw is what is known.
+    {
+        LayoutSync s;
+        syncStart(s, Layout::Swapped, true);
+        syncSaw(s, Layout::Normal, 0);
+        assert(syncStep(s, 5) == Inject::None);
+        syncSaw(s, Layout::Normal, 250);
+        assert(!s.active && !s.pressWanted && s.presses == 0 && s.known == Layout::Normal);
+        syncStart(s, Layout::Swapped);                   // the player's first X: now it can press at once
+        assert(syncStep(s, 300) == Inject::Press);
+    }
+    {
+        LayoutSync s;
+        s.known = Layout::Normal;
+        syncStart(s, Layout::Swapped, true);             // read-only never takes the shortcut either
+        assert(syncStep(s, 0) == Inject::None);
+        syncSaw(s, Layout::Swapped, 0);
+        syncSaw(s, Layout::Swapped, 250);
+        assert(!s.active && s.known == Layout::Swapped && s.presses == 0);
+    }
+
     // Giving up forgets the confirmed layout.
     {
         LayoutSync s;
