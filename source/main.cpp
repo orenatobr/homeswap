@@ -26,7 +26,7 @@ static_assert(WPAD_PRO_BUTTON_X == kKpadButtonX && WPAD_CLASSIC_BUTTON_X == kKpa
 
 WUPS_PLUGIN_NAME("HomeSwap");
 WUPS_PLUGIN_DESCRIPTION("Home on the TV, Mii plaza on the GamePad (Wii U Menu only)");
-WUPS_PLUGIN_VERSION("v0.4.6");
+WUPS_PLUGIN_VERSION("v0.5.0");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -35,9 +35,13 @@ WUPS_USE_STORAGE("HomeSwap");
 static bool sEnabled    = true;
 static bool sConfigOpen = false; // keep the Aroma config menu on its usual screens
 static bool sInHome     = false;
-static XTracker sX; // X in the Home cycles the three screen layouts; not saved, so every boot starts in A
-// At menu start: is the menu swapped, and if so put it back. The render thread reads the screens
-// and the input thread sends the press; unlocked, so at worst a reading is one sample late.
+// Where the Home is: picked by the controller in use, flipped by X. Saved on every change (the
+// "seen_home_at" and "seen_pad" keys of HomeSwap.json) and read back when the console boots, so the
+// Home stays where it was across a shutdown or an app, and nothing is changed at start.
+static HomeState sHome;
+static bool sFirstStart = true; // the menu's first start after boot
+// Brings the menu to the layout sHome needs. The render thread reads the screens and the input
+// thread sends the press; unlocked, so at worst a reading is one sample late.
 static LayoutSync sSync;
 static uint64_t sMenuTitleId = 0;
 
@@ -74,14 +78,23 @@ INITIALIZE_PLUGIN()
         OSReport("HomeSwap: failed to init config api\n");
     }
     WUPSStorageAPI::GetOrStoreDefault("enabled", sEnabled, true);
+    int32_t at = 0, pad = 0; // an unreadable value means no place yet
+    WUPSStorageAPI::GetOrStoreDefault("seen_home_at", at, 0);
+    WUPSStorageAPI::GetOrStoreDefault("seen_pad", pad, 0);
+    if (at >= 0 && at <= (int32_t) HomeAt::OnGamePad && pad >= 0 && pad <= (int32_t) Pad::Other) {
+        sHome.at  = (HomeAt) at;
+        sHome.pad = (Pad) pad;
+    }
     WUPSStorageAPI::SaveStorage();
 }
 
 ON_APPLICATION_START()
 {
     sInHome = OSGetTitleID() == sMenuTitleId;
-    sX       = XTracker{}; // the cycle restarts in A
-    sSync    = LayoutSync{sInHome && sEnabled};
+    // Nothing is changed at boot: the menu keeps its own swap, and the plugin its place from the file.
+    // Coming back from an app the placed Home is checked once, in case the menu forgot its swap.
+    syncStart(sSync, sInHome && sEnabled && !sFirstStart ? wantedLayout(sHome) : Layout::Unknown);
+    sFirstStart = false;
 }
 
 // What the plugin sees from the controllers, saved to its config file (HomeSwap.json) when the first
@@ -95,7 +108,8 @@ static void saveSeen()
     WUPSStorageAPI::Store("seen_calls", sSeenCalls);
     WUPSStorageAPI::Store("seen_x_triggers", sSeenTriggers);
     WUPSStorageAPI::Store("seen_pad_x_triggers", sSeenPadTriggers);
-    WUPSStorageAPI::Store("seen_x_state", (int32_t) sX.state);
+    WUPSStorageAPI::Store("seen_home_at", (int32_t) sHome.at);
+    WUPSStorageAPI::Store("seen_pad", (int32_t) sHome.pad);
     WUPSStorageAPI::Store("seen_fix_presses", (int32_t) sSync.presses);
     WUPSStorageAPI::SaveStorage();
 }
@@ -105,14 +119,37 @@ static uint64_t nowMs()
     return (uint64_t) OSTicksToMilliseconds(OSGetSystemTime());
 }
 
-// One controller sample: the cycle takes the press, unless the start check is using X right now.
-static void feedX(uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton)
+static bool ours()
 {
-    if (sInHome && syncOwnsX(sSync)) {
-        hideButton(xButton, hold, trigger, release);
-        return;
+    return isOurs(sEnabled, sConfigOpen, sInHome);
+}
+
+// The Home moved: have the menu draw the layout that goes with the new place.
+static void retarget()
+{
+    syncStart(sSync, wantedLayout(sHome));
+}
+
+// One controller sample: note which controller is in use, then let X flip the Home. Returns true
+// when the state changed, so the caller can save what it saw.
+static bool feedSample(Pad pad, bool active, uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton)
+{
+    if (!ours()) {
+        return false;
     }
-    trackX(sX, nowMs(), sInHome, sConfigOpen, hold, trigger, release, xButton);
+    const uint64_t now = nowMs();
+    bool moved         = active && padSeen(sHome, pad, now);
+    moved |= trackX(sHome, now, true, hold, trigger, release, xButton);
+    if (moved) {
+        retarget();
+    }
+    return moved;
+}
+
+// A stick pushed well off centre counts as use; resting ones drift a little.
+static bool stickUsed(float x, float y)
+{
+    return x > 0.5f || x < -0.5f || y > 0.5f || y < -0.5f;
 }
 
 DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError)
@@ -133,9 +170,12 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
                 sSeenTriggers++;
                 changed = true;
             }
-            feedX(buffers[i].hold, buffers[i].trigger, buffers[i].release, kButtonX);
+            const bool used = buffers[i].hold != 0 || buffers[i].tpNormal.touched != 0;
+            if (feedSample(Pad::GamePad, used, buffers[i].hold, buffers[i].trigger, buffers[i].release, kButtonX)) {
+                changed = true;
+            }
         }
-        if (sInHome && !sConfigOpen) {
+        if (ours()) {
             const Inject inject = syncStep(sSync, nowMs());
             for (int32_t i = 0; i < result; i++) {
                 applyInject(inject, buffers[i].hold, buffers[i].trigger, buffers[i].release);
@@ -151,26 +191,33 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     return result;
 }
 
-// The menu also swaps on the X of a Pro or Classic Controller, so those go through the same cycle.
+// The Pro and Classic Controllers (X) and the Wii Remote (no X) are the "other" controllers.
 // KPADRead ends up here too.
 DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t size, KPADError *outError)
 {
     const uint32_t result = real_KPADReadEx(chan, data, size, outError);
     bool changed          = false;
     for (uint32_t i = 0; data != nullptr && i < result && i < size; i++) {
-        const uint8_t ext = data[i].extensionType;
-        const bool pro    = ext == WPAD_EXT_PRO_CONTROLLER;
-        if (!pro && ext != WPAD_EXT_CLASSIC && ext != WPAD_EXT_MPLUS_CLASSIC) {
-            continue; // a Wii Remote has no X
+        const uint8_t ext   = data[i].extensionType;
+        const bool pro      = ext == WPAD_EXT_PRO_CONTROLLER;
+        const bool classic  = ext == WPAD_EXT_CLASSIC || ext == WPAD_EXT_MPLUS_CLASSIC;
+        if (!pro && !classic) {
+            // A Wii Remote has no X: it only tells that it is the controller in use.
+            uint32_t none = 0;
+            changed |= feedSample(Pad::Other, data[i].hold != 0, none, none, none, 0);
+            continue;
         }
-        uint32_t &hold    = pro ? data[i].pro.hold : data[i].classic.hold;
-        uint32_t &trigger = pro ? data[i].pro.trigger : data[i].classic.trigger;
-        uint32_t &release = pro ? data[i].pro.release : data[i].classic.release;
+        const KPADVec2D &left  = pro ? data[i].pro.leftStick : data[i].classic.leftStick;
+        const KPADVec2D &right = pro ? data[i].pro.rightStick : data[i].classic.rightStick;
+        uint32_t &hold         = pro ? data[i].pro.hold : data[i].classic.hold;
+        uint32_t &trigger      = pro ? data[i].pro.trigger : data[i].classic.trigger;
+        uint32_t &release      = pro ? data[i].pro.release : data[i].classic.release;
         if (sInHome && (trigger & kKpadButtonX)) {
             sSeenPadTriggers++;
             changed = true;
         }
-        feedX(hold, trigger, release, kKpadButtonX);
+        const bool used = hold != 0 || stickUsed(left.x, left.y) || stickUsed(right.x, right.y);
+        changed |= feedSample(Pad::Other, used, hold, trigger, release, kKpadButtonX);
     }
     if (changed) {
         saveSeen();
@@ -305,7 +352,7 @@ static void watchLayout(GX2ColorBuffer *colorBuffer, GX2ScanTarget scanTarget)
 DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer, GX2ScanTarget scan_target)
 {
     watchLayout(colorBuffer, scan_target); // before the swap: what the menu drew for each screen
-    const bool swap = shouldSwap(sEnabled, sConfigOpen, sInHome, sX.state) && !syncHoldsSwap(sSync);
+    const bool swap = shouldSwap(ours(), sHome) && !syncHoldsSwap(sSync);
     scan_target     = (GX2ScanTarget) swappedTarget(swap, (uint32_t) scan_target);
 
     if (swap && colorBuffer->surface.aa != GX2_AA_MODE1X) {

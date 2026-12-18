@@ -11,69 +11,74 @@ constexpr uint32_t kButtonX = 0x2000;
 // X on a Pro or Classic Controller, read through KPAD (checked against wut in main.cpp).
 constexpr uint32_t kKpadButtonX = 0x0008;
 
-// What X does in the Wii U Menu. Each press moves to the next state: A -> B -> C -> A.
-//   PluginSwap (A): the plugin swaps the scan targets, so the TV streams the Home as the GamePad
-//                   draws it and the GamePad shows the Mii plaza.
-//   Original   (B): no swap; the TV shows the Mii plaza and the GamePad shows the Home.
-//   NativeSwap (C): no plugin swap; the menu swaps by itself (its own X), so the TV shows the Home
-//                   as the menu draws it for the TV and the GamePad shows the Mii plaza.
-enum class XState : uint8_t { PluginSwap, Original, NativeSwap };
+// The menu draws the grid for the GamePad normally and for the TV when swapped.
+enum class Layout : uint8_t { Unknown, Normal, Swapped };
 
-inline XState nextXState(XState state)
-{
-    switch (state) {
-    case XState::PluginSwap: return XState::Original;
-    case XState::Original:   return XState::NativeSwap;
-    case XState::NativeSwap: return XState::PluginSwap;
-    }
-    return XState::PluginSwap;
-}
+// What the player is using: the GamePad, or any other controller (Pro, Classic, Wii Remote).
+enum class Pad : uint8_t { None, GamePad, Other };
 
-// The swap only runs in the Wii U Menu, in state A, and never while the Aroma config menu is open.
-inline bool shouldSwap(bool enabled, bool configOpen, bool inHome, XState state)
-{
-    return enabled && !configOpen && inHome && state == XState::PluginSwap;
-}
+// Where the Home is. Two states, picked by the controller; X flips between them.
+//   OnTv      with the GamePad: the plugin swaps the scan targets, so the TV streams the Home as the
+//                               GamePad draws it and the GamePad shows the Mii plaza.
+//   OnTv      with any other:   the menu's own swap (its X): the TV shows the Home the menu draws for
+//                               it and the GamePad shows the Mii plaza.
+//   OnGamePad (either):         original screens: Home on the GamePad, Mii plaza on the TV.
+//   Untouched:                  no controller seen yet since the console booted: nothing is changed.
+enum class HomeAt : uint8_t { Untouched, OnTv, OnGamePad };
 
-// In the Wii U Menu, with the config menu closed, X belongs to the plugin.
-inline bool xIsOurs(bool inHome, bool configOpen)
-{
-    return inHome && !configOpen;
-}
+// A change of controller moves the Home at most this often, so two devices in use at once do not
+// make the screens flip back and forth.
+constexpr uint64_t kPadSwitchMs = 3000;
 
 // One physical X press reaches the plugin several times (every reader of the GamePad gets the
 // same trigger, so a single press counts three times on the console). Presses closer than this
 // are the same press.
 constexpr uint64_t kPressDebounceMs = 300;
 
-// The X state, when the last press was counted, and what to do with the X of that press.
-struct XTracker {
-    XState state       = XState::PluginSwap;
+struct HomeState {
+    Pad pad          = Pad::None;
+    HomeAt at        = HomeAt::Untouched;
+    uint64_t changed = 0; // when the controller last changed
     uint64_t lastPress = 0;
-    bool havePress     = false;
-    bool passToMenu    = false;
+    bool havePress   = false;
 };
 
-// Feeds one controller sample through the tracker; xButton is that controller's X bit. A fresh X press moves the state on once. Leaving
-// A the plugin handles the press and hides X from the menu; leaving B or C the press is passed on,
-// so the menu runs its own swap. The decision holds for every copy, hold and release of that
-// press. Anywhere X is not ours, nothing changes.
-inline void trackX(XTracker &t, uint64_t nowMs, bool inHome, bool configOpen, uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton = kButtonX)
+// In the Wii U Menu, enabled, with the config menu closed, the plugin owns the controllers' X and
+// the screens.
+inline bool isOurs(bool enabled, bool configOpen, bool inHome)
 {
-    if (!xIsOurs(inHome, configOpen)) {
-        return;
+    return enabled && !configOpen && inHome;
+}
+
+// The swap only runs when the plugin is ours and the Home is on the TV with the GamePad in use.
+inline bool shouldSwap(bool ours, const HomeState &h)
+{
+    return ours && h.at == HomeAt::OnTv && h.pad == Pad::GamePad;
+}
+
+// What the menu has to draw for the Home to be where the state says; Unknown: leave it alone.
+inline Layout wantedLayout(const HomeState &h)
+{
+    if (h.at == HomeAt::Untouched) {
+        return Layout::Unknown;
     }
-    if ((trigger & xButton) && (!t.havePress || nowMs - t.lastPress >= kPressDebounceMs)) {
-        t.havePress  = true;
-        t.lastPress  = nowMs;
-        t.passToMenu = t.state != XState::PluginSwap;
-        t.state      = nextXState(t.state);
+    return h.at == HomeAt::OnTv && h.pad == Pad::Other ? Layout::Swapped : Layout::Normal;
+}
+
+// A controller was used. When it is not the one in use, the Home goes to the TV for it, unless the
+// controller changed a moment ago. Returns true when the state changed.
+inline bool padSeen(HomeState &h, Pad seen, uint64_t nowMs)
+{
+    if (seen == Pad::None || seen == h.pad) {
+        return false;
     }
-    if (!t.passToMenu) {
-        hold &= ~xButton;
-        trigger &= ~xButton;
-        release &= ~xButton;
+    if (h.pad != Pad::None && nowMs - h.changed < kPadSwitchMs) {
+        return false;
     }
+    h.pad     = seen;
+    h.at      = HomeAt::OnTv;
+    h.changed = nowMs;
+    return true;
 }
 
 inline void hideButton(uint32_t button, uint32_t &hold, uint32_t &trigger, uint32_t &release)
@@ -83,9 +88,29 @@ inline void hideButton(uint32_t button, uint32_t &hold, uint32_t &trigger, uint3
     release &= ~button;
 }
 
-// The Wii U Menu keeps its own X swap across reboots, while the plugin starts in A, which needs
-// the menu unswapped. So at every menu start the plugin looks at what the menu draws and, while it
-// sees the menu swapped, presses X for it on the GamePad samples.
+// Feeds one sample's X through (xButton is that controller's X bit). In the Home X never reaches the
+// menu, which would swap the screens by itself behind the plugin's back. A fresh press flips the
+// Home between the TV and the GamePad; copies of it inside the debounce window count once. Returns
+// true when the state flipped.
+inline bool trackX(HomeState &h, uint64_t nowMs, bool ours, uint32_t &hold, uint32_t &trigger, uint32_t &release, uint32_t xButton)
+{
+    if (!ours) {
+        return false;
+    }
+    bool flipped = false;
+    if ((trigger & xButton) && (!h.havePress || nowMs - h.lastPress >= kPressDebounceMs)) {
+        h.havePress = true;
+        h.lastPress = nowMs;
+        h.at        = h.at == HomeAt::OnGamePad ? HomeAt::OnTv : HomeAt::OnGamePad;
+        flipped     = true;
+    }
+    hideButton(xButton, hold, trigger, release);
+    return flipped;
+}
+
+// The Wii U Menu keeps its own X swap across reboots and app launches. When the Home has to be
+// somewhere that needs the menu in one layout, the plugin looks at what the menu draws and, while
+// it is not the layout wanted, presses X for it on the GamePad samples.
 
 // Two icons of the Home grid's footer, on a 160x90 grid over the screen.
 constexpr uint32_t kGridOrangeX = 70, kGridBlueX = 90, kGridY = 82;
@@ -110,9 +135,6 @@ inline bool isHomeGrid(uint32_t orangePixel, uint32_t bluePixel)
     return nearColour(orangePixel, kGridOrange) && nearColour(bluePixel, kGridBlue);
 }
 
-// The menu draws the grid for the GamePad normally and for the TV when swapped.
-enum class Layout : uint8_t { Unknown, Normal, Swapped };
-
 inline Layout layoutOf(bool gridOnTv, bool gridOnDrc)
 {
     if (gridOnTv == gridOnDrc) {
@@ -130,6 +152,7 @@ constexpr uint32_t kPressHoldReads = 8;     // reads with X down, the trigger re
 enum class Inject : uint8_t { None, Press, Hold, Release };
 
 struct LayoutSync {
+    Layout want          = Layout::Unknown; // the layout the menu has to draw
     bool active          = false;
     bool started         = false;
     uint64_t start       = 0;
@@ -140,6 +163,18 @@ struct LayoutSync {
     uint32_t reads       = 0;               // reads of the press going out, 0 when none is
     uint32_t presses     = 0;
 };
+
+// Starts (or retargets) the check. A press already going out finishes, and the pause for the menu's
+// animation still counts, so a quick change of mind cannot press into a moving menu.
+inline void syncStart(LayoutSync &s, Layout want)
+{
+    s.want        = want;
+    s.active      = want != Layout::Unknown;
+    s.started     = false;
+    s.last        = Layout::Unknown;
+    s.pressWanted = false;
+    s.presses     = 0;
+}
 
 // Takes one reading of the screens. Two equal readings in a row decide.
 inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
@@ -167,7 +202,7 @@ inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
     if (!twice || seen == Layout::Unknown) {
         return;
     }
-    if (seen == Layout::Swapped && s.presses < kMaxPresses) {
+    if (seen != s.want && s.presses < kMaxPresses) {
         s.pressWanted = true;
     } else {
         s.active = false;
@@ -194,12 +229,6 @@ inline Inject syncStep(LayoutSync &s, uint64_t nowMs)
     s.settleUntil = nowMs + kPressSettleMs;
     s.last        = Layout::Unknown;
     return Inject::Release;
-}
-
-// While the check runs the user's X is dropped, so it cannot flip the menu under it.
-inline bool syncOwnsX(const LayoutSync &s)
-{
-    return s.active;
 }
 
 // While the menu is swapped a plugin swap on top would put the Mii plaza on the TV.
