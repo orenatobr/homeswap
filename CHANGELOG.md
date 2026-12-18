@@ -5,7 +5,7 @@ All notable changes to HomeSwap are listed here. The format follows [Keep a Chan
 ## [0.5.1] - 2026-12-18
 
 ### Fixed
-- **X on a Pro, Classic Controller or Wii Remote moves the Home faster.** The menu's own swap used to wait for two screen readings, 250 ms apart, before the plugin pressed X for it. Measured on a console, that wait was 970 ms of the 1.5 s the move took; the menu's own animation took 513 ms. The plugin now keeps what it knows of the menu's layout: it reads it once at boot (reading only, nothing is pressed) and confirms it after each move, so the next X presses at once. A wrong guess is caught by the readings that follow and pressed again.
+- **X on a Pro, Classic Controller or Wii Remote moves the Home faster.** The menu's own swap used to wait for two screen readings, 250 ms apart, before the plugin pressed X for it. Measured on a console, that wait was 970 ms of the 1.5 s the move took; the menu's own animation took 513 ms. The plugin now keeps what it knows of the menu's layout: it reads it once at boot (reading only, nothing is pressed) and confirms it after each move, so the next X presses at once. A wrong guess is caught by the readings that follow and pressed again. Measured on the same console after the change: 25 ms from X to the press (was 970 ms) and 541 ms until the screens showed the new layout (was 513 ms). The player confirmed the Pro Controller feels right.
 
 ### Added
 - A plugin menu item, "Pro/Wii Remote: the menu's own TV Home" (on by default). Off, the Pro, Classic Controller and Wii Remote use the plugin's swap like the GamePad: instant, with no press sent to the menu, but the TV always shows the GamePad's picture instead of the Home the menu draws for the TV.
