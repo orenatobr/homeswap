@@ -26,7 +26,7 @@ static_assert(WPAD_PRO_BUTTON_X == kKpadButtonX && WPAD_CLASSIC_BUTTON_X == kKpa
 
 WUPS_PLUGIN_NAME("HomeSwap");
 WUPS_PLUGIN_DESCRIPTION("Home on the TV, Mii plaza on the GamePad (Wii U Menu only)");
-WUPS_PLUGIN_VERSION("v0.5.0");
+WUPS_PLUGIN_VERSION("v0.5.1");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -51,12 +51,19 @@ static void enabledChanged(ConfigItemBoolean *, bool value)
     WUPSStorageAPI::Store("enabled", value);
 }
 
+static void nativeChanged(ConfigItemBoolean *, bool value)
+{
+    sHome.nativeOnOther = value;
+    WUPSStorageAPI::Store("native_on_other", value);
+}
+
 static WUPSConfigAPICallbackStatus configOpened(WUPSConfigCategoryHandle rootHandle)
 {
     sConfigOpen = true;
     WUPSConfigCategory root(rootHandle);
     try {
         root.add(WUPSConfigItemBoolean::Create("enabled", "Home on the TV (Wii U Menu only)", true, sEnabled, enabledChanged));
+        root.add(WUPSConfigItemBoolean::Create("native_on_other", "Pro/Wii Remote: the menu's own TV Home", true, sHome.nativeOnOther, nativeChanged));
     } catch (...) {
         return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
     }
@@ -67,6 +74,8 @@ static void configClosed()
 {
     WUPSStorageAPI::SaveStorage();
     sConfigOpen = false;
+    // The setting may need the menu in the other layout: have it drawn (nothing happens before a controller is seen).
+    syncStart(sSync, sInHome && sEnabled ? wantedLayout(sHome) : Layout::Unknown);
 }
 
 INITIALIZE_PLUGIN()
@@ -78,6 +87,7 @@ INITIALIZE_PLUGIN()
         OSReport("HomeSwap: failed to init config api\n");
     }
     WUPSStorageAPI::GetOrStoreDefault("enabled", sEnabled, true);
+    WUPSStorageAPI::GetOrStoreDefault("native_on_other", sHome.nativeOnOther, true);
     int32_t at = 0, pad = 0; // an unreadable value means no place yet
     WUPSStorageAPI::GetOrStoreDefault("seen_home_at", at, 0);
     WUPSStorageAPI::GetOrStoreDefault("seen_pad", pad, 0);
@@ -92,8 +102,10 @@ ON_APPLICATION_START()
 {
     sInHome = OSGetTitleID() == sMenuTitleId;
     // Nothing is changed at boot: the menu keeps its own swap, and the plugin its place from the file.
-    // Coming back from an app the placed Home is checked once, in case the menu forgot its swap.
-    syncStart(sSync, sInHome && sEnabled && !sFirstStart ? wantedLayout(sHome) : Layout::Unknown);
+    // At boot the plugin only reads what the menu draws, so the first X can press at once. Coming
+    // back from an app the placed Home is checked, in case the menu forgot its swap.
+    sSync.known = Layout::Unknown; // an app may have left the menu in either layout
+    syncStart(sSync, sInHome && sEnabled ? wantedLayout(sHome) : Layout::Unknown, sFirstStart);
     sFirstStart = false;
 }
 
@@ -102,6 +114,13 @@ ON_APPLICATION_START()
 static int32_t sSeenCalls = 0;
 static int32_t sSeenTriggers = 0;
 static int32_t sSeenPadTriggers = 0; // X on a Pro or Classic Controller
+
+// How long the last move of the Home to the menu's own swap took, in ms, for the same file: from X
+// to the press going out (about 0 with a known layout), and from the press until a reading shows the
+// wanted layout (reading every 250 ms).
+static uint64_t sFlipAt   = 0;
+static uint64_t sPressAt  = 0;
+static uint64_t sLandedAt = 0;
 
 static void saveSeen()
 {
@@ -127,6 +146,9 @@ static bool ours()
 // The Home moved: have the menu draw the layout that goes with the new place.
 static void retarget()
 {
+    sFlipAt   = nowMs();
+    sPressAt  = 0;
+    sLandedAt = 0;
     syncStart(sSync, wantedLayout(sHome));
 }
 
@@ -181,7 +203,14 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
                 applyInject(inject, buffers[i].hold, buffers[i].trigger, buffers[i].release);
             }
             if (inject == Inject::Press) {
+                sPressAt = nowMs();
+                WUPSStorageAPI::Store("seen_flip_to_press_ms", (int32_t) (sPressAt - sFlipAt));
                 changed = true;
+            }
+            if (sPressAt != 0 && sLandedAt != 0) {
+                WUPSStorageAPI::Store("seen_press_to_layout_ms", (int32_t) (sLandedAt - sPressAt));
+                sPressAt = 0;
+                changed  = true;
             }
         }
         if (changed) {
@@ -344,8 +373,12 @@ static void watchLayout(GX2ColorBuffer *colorBuffer, GX2ScanTarget scanTarget)
     sGridSeen[screen] = showsHomeGrid(colorBuffer);
     sSampled |= 1u << screen;
     if (sSampled == 3) {
-        sSampling = false;
-        syncSaw(sSync, layoutOf(sGridSeen[0], sGridSeen[1]), now);
+        sSampling             = false;
+        const Layout layout   = layoutOf(sGridSeen[0], sGridSeen[1]);
+        if (sPressAt != 0 && sLandedAt == 0 && layout == sSync.want) {
+            sLandedAt = now;
+        }
+        syncSaw(sSync, layout, now);
     }
 }
 

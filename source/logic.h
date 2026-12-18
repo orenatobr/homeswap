@@ -41,6 +41,9 @@ struct HomeState {
     uint64_t changed = 0; // when the controller last changed
     uint64_t lastPress = 0;
     bool havePress   = false;
+    // The Home on the TV for a Pro, Classic or Wii Remote comes from the menu's own swap (true), or from
+    // the plugin's swap like the GamePad's (false: instant, but always the GamePad's picture).
+    bool nativeOnOther = true;
 };
 
 // In the Wii U Menu, enabled, with the config menu closed, the plugin owns the controllers' X and
@@ -53,7 +56,7 @@ inline bool isOurs(bool enabled, bool configOpen, bool inHome)
 // The swap only runs when the plugin is ours and the Home is on the TV with the GamePad in use.
 inline bool shouldSwap(bool ours, const HomeState &h)
 {
-    return ours && h.at == HomeAt::OnTv && h.pad == Pad::GamePad;
+    return ours && h.at == HomeAt::OnTv && (h.pad == Pad::GamePad || (h.pad == Pad::Other && !h.nativeOnOther));
 }
 
 // What the menu has to draw for the Home to be where the state says; Unknown: leave it alone.
@@ -62,7 +65,7 @@ inline Layout wantedLayout(const HomeState &h)
     if (h.at == HomeAt::Untouched) {
         return Layout::Unknown;
     }
-    return h.at == HomeAt::OnTv && h.pad == Pad::Other ? Layout::Swapped : Layout::Normal;
+    return h.at == HomeAt::OnTv && h.pad == Pad::Other && h.nativeOnOther ? Layout::Swapped : Layout::Normal;
 }
 
 // A controller was used. When it is not the one in use, the Home goes to the TV for it, unless the
@@ -153,6 +156,8 @@ enum class Inject : uint8_t { None, Press, Hold, Release };
 
 struct LayoutSync {
     Layout want          = Layout::Unknown; // the layout the menu has to draw
+    Layout known         = Layout::Unknown; // what the menu is known to draw; Unknown while a press moves it
+    bool readOnly        = false;           // only learn what the menu draws, never press
     bool active          = false;
     bool started         = false;
     uint64_t start       = 0;
@@ -165,15 +170,23 @@ struct LayoutSync {
 };
 
 // Starts (or retargets) the check. A press already going out finishes, and the pause for the menu's
-// animation still counts, so a quick change of mind cannot press into a moving menu.
-inline void syncStart(LayoutSync &s, Layout want)
+// animation still counts for the readings. readOnly only learns what the menu draws (used at boot,
+// when nothing may change).
+inline void syncStart(LayoutSync &s, Layout want, bool readOnly = false)
 {
     s.want        = want;
+    s.readOnly    = readOnly;
     s.active      = want != Layout::Unknown;
     s.started     = false;
     s.last        = Layout::Unknown;
     s.pressWanted = false;
     s.presses     = 0;
+    // The menu is known to draw the other layout: press now instead of reading it twice first. If the
+    // guess is wrong the readings that follow notice it and press again. A press going out blocks
+    // this (known is Unknown then), so no press goes into a moving menu.
+    if (s.active && !readOnly && s.known != Layout::Unknown && s.known != want) {
+        s.pressWanted = true;
+    }
 }
 
 // Takes one reading of the screens. Two equal readings in a row decide.
@@ -192,7 +205,13 @@ inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
     if (nowMs - s.start >= kSyncGiveUpMs) {
         s.active      = false;
         s.pressWanted = false;
+        s.known       = Layout::Unknown;
         return;
+    }
+    // The first reading of the wanted layout confirms it, even inside the pause for the animation
+    // (it lands about half a second after the press), so the next X does not wait out the pause.
+    if (seen == s.want && s.reads == 0 && !s.pressWanted) {
+        s.known = seen;
     }
     if (s.pressWanted || s.reads > 0 || nowMs < s.settleUntil) {
         return;
@@ -202,10 +221,11 @@ inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
     if (!twice || seen == Layout::Unknown) {
         return;
     }
-    if (seen != s.want && s.presses < kMaxPresses) {
+    if (seen != s.want && s.presses < kMaxPresses && !s.readOnly) {
         s.pressWanted = true;
     } else {
         s.active = false;
+        s.known  = s.readOnly || seen == s.want ? seen : Layout::Unknown;
     }
 }
 
@@ -216,6 +236,7 @@ inline Inject syncStep(LayoutSync &s, uint64_t nowMs)
         s.pressWanted = false;
         s.presses++;
         s.reads = 1;
+        s.known = Layout::Unknown; // the menu starts to move
         return Inject::Press;
     }
     if (s.reads == 0) {
