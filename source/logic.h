@@ -153,6 +153,7 @@ enum class Inject : uint8_t { None, Press, Hold, Release };
 
 struct LayoutSync {
     Layout want          = Layout::Unknown; // the layout the menu has to draw
+    Layout known         = Layout::Unknown; // what the last check confirmed; Unknown while a press moves it
     bool active          = false;
     bool started         = false;
     uint64_t start       = 0;
@@ -174,6 +175,11 @@ inline void syncStart(LayoutSync &s, Layout want)
     s.last        = Layout::Unknown;
     s.pressWanted = false;
     s.presses     = 0;
+    // The menu is known to draw the other layout: press now instead of reading it twice first. If the
+    // guess is wrong the readings that follow notice it and press again.
+    if (s.active && s.known != Layout::Unknown && s.known != want) {
+        s.pressWanted = true;
+    }
 }
 
 // Takes one reading of the screens. Two equal readings in a row decide.
@@ -192,6 +198,7 @@ inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
     if (nowMs - s.start >= kSyncGiveUpMs) {
         s.active      = false;
         s.pressWanted = false;
+        s.known       = Layout::Unknown;
         return;
     }
     if (s.pressWanted || s.reads > 0 || nowMs < s.settleUntil) {
@@ -206,6 +213,7 @@ inline void syncSaw(LayoutSync &s, Layout seen, uint64_t nowMs)
         s.pressWanted = true;
     } else {
         s.active = false;
+        s.known  = seen == s.want ? seen : Layout::Unknown;
     }
 }
 
@@ -216,6 +224,7 @@ inline Inject syncStep(LayoutSync &s, uint64_t nowMs)
         s.pressWanted = false;
         s.presses++;
         s.reads = 1;
+        s.known = Layout::Unknown; // the menu starts to move
         return Inject::Press;
     }
     if (s.reads == 0) {

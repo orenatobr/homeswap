@@ -233,6 +233,62 @@ int main()
         assert(s.pressWanted);                           // it did not take: press again
     }
 
+    // Once a check has confirmed the menu's layout, a later change of mind presses X at once: no
+    // two readings first, which is most of what a flip to the menu's own swap used to wait for.
+    {
+        LayoutSync s;
+        syncStart(s, Layout::Normal);
+        syncSaw(s, Layout::Normal, 0);
+        syncSaw(s, Layout::Normal, 250);
+        assert(!s.active && s.known == Layout::Normal);
+        syncStart(s, Layout::Swapped);                   // X on the Pro: the menu's own swap
+        assert(syncStep(s, 300) == Inject::Press);       // no reading needed first
+        assert(s.known == Layout::Unknown);              // what the menu draws is moving now
+        for (uint32_t i = 1; i < kPressHoldReads; i++) {
+            assert(syncStep(s, 300 + i) == Inject::Hold);
+        }
+        assert(syncStep(s, 450) == Inject::Release);
+        syncSaw(s, Layout::Swapped, 450 + kPressSettleMs);
+        syncSaw(s, Layout::Swapped, 450 + kPressSettleMs + 250);
+        assert(!s.active && s.known == Layout::Swapped && s.presses == 1);
+        syncStart(s, Layout::Swapped);                   // already there: nothing to press
+        assert(syncStep(s, 5000) == Inject::None);
+        syncStart(s, Layout::Normal);                    // and back
+        assert(syncStep(s, 5100) == Inject::Press);
+    }
+    // A layout that was not confirmed (a press just went out, or nothing was read) still waits for
+    // two readings before it presses.
+    {
+        LayoutSync s;
+        syncStart(s, Layout::Normal);
+        assert(s.known == Layout::Unknown && syncStep(s, 0) == Inject::None);
+        syncSaw(s, Layout::Swapped, 0);
+        assert(syncStep(s, 10) == Inject::None);
+        syncSaw(s, Layout::Swapped, 250);
+        assert(syncStep(s, 260) == Inject::Press && s.known == Layout::Unknown);
+    }
+    // A wrong guess is caught by the readings that follow, and pressed again.
+    {
+        LayoutSync s;
+        s.known = Layout::Normal;                        // stale: the menu is really swapped
+        syncStart(s, Layout::Swapped);
+        assert(syncStep(s, 0) == Inject::Press);         // this one swaps it back to normal
+        for (uint32_t i = 1; i < kPressHoldReads; i++) syncStep(s, i);
+        assert(syncStep(s, 200) == Inject::Release);
+        syncSaw(s, Layout::Normal, 200 + kPressSettleMs);
+        syncSaw(s, Layout::Normal, 200 + kPressSettleMs + 250);
+        assert(s.pressWanted && s.presses == 1);
+    }
+    // Giving up forgets the confirmed layout.
+    {
+        LayoutSync s;
+        s.known = Layout::Normal;
+        syncStart(s, Layout::Normal);
+        syncSaw(s, Layout::Unknown, 0);
+        syncSaw(s, Layout::Unknown, kSyncGiveUpMs);
+        assert(!s.active && s.known == Layout::Unknown);
+    }
+
     // A menu that ignores the press gets it again, a few times at most.
     {
         LayoutSync s;

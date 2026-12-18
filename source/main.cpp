@@ -93,6 +93,7 @@ ON_APPLICATION_START()
     sInHome = OSGetTitleID() == sMenuTitleId;
     // Nothing is changed at boot: the menu keeps its own swap, and the plugin its place from the file.
     // Coming back from an app the placed Home is checked once, in case the menu forgot its swap.
+    sSync.known = Layout::Unknown; // an app may have left the menu in either layout
     syncStart(sSync, sInHome && sEnabled && !sFirstStart ? wantedLayout(sHome) : Layout::Unknown);
     sFirstStart = false;
 }
@@ -102,6 +103,12 @@ ON_APPLICATION_START()
 static int32_t sSeenCalls = 0;
 static int32_t sSeenTriggers = 0;
 static int32_t sSeenPadTriggers = 0; // X on a Pro or Classic Controller
+
+// How long a move of the Home to the menu's own swap took, in ms, for the same file: from X to the
+// press going out, and from the press until a reading shows the wanted layout (reading every 250 ms).
+static uint64_t sFlipAt   = 0;
+static uint64_t sPressAt  = 0;
+static uint64_t sLandedAt = 0;
 
 static void saveSeen()
 {
@@ -127,6 +134,9 @@ static bool ours()
 // The Home moved: have the menu draw the layout that goes with the new place.
 static void retarget()
 {
+    sFlipAt   = nowMs();
+    sPressAt  = 0;
+    sLandedAt = 0;
     syncStart(sSync, wantedLayout(sHome));
 }
 
@@ -181,7 +191,14 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
                 applyInject(inject, buffers[i].hold, buffers[i].trigger, buffers[i].release);
             }
             if (inject == Inject::Press) {
+                sPressAt = nowMs();
+                WUPSStorageAPI::Store("seen_flip_to_press_ms", (int32_t) (sPressAt - sFlipAt));
                 changed = true;
+            }
+            if (sPressAt != 0 && sLandedAt != 0) {
+                WUPSStorageAPI::Store("seen_press_to_layout_ms", (int32_t) (sLandedAt - sPressAt));
+                sPressAt = 0;
+                changed  = true;
             }
         }
         if (changed) {
@@ -344,8 +361,12 @@ static void watchLayout(GX2ColorBuffer *colorBuffer, GX2ScanTarget scanTarget)
     sGridSeen[screen] = showsHomeGrid(colorBuffer);
     sSampled |= 1u << screen;
     if (sSampled == 3) {
-        sSampling = false;
-        syncSaw(sSync, layoutOf(sGridSeen[0], sGridSeen[1]), now);
+        sSampling             = false;
+        const Layout layout   = layoutOf(sGridSeen[0], sGridSeen[1]);
+        if (sPressAt != 0 && sLandedAt == 0 && layout == sSync.want) {
+            sLandedAt = now;
+        }
+        syncSaw(sSync, layout, now);
     }
 }
 
