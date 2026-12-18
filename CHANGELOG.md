@@ -2,6 +2,20 @@
 
 All notable changes to HomeSwap are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-18
+
+### Changed
+- **Two places for the Home instead of three layouts, picked by the controller.** With the GamePad the Home goes to the TV as the streamed picture (the plugin swaps the screens) and X moves it to the GamePad. With a Pro Controller, a Classic Controller or a Wii Remote the Home goes to the TV through the menu's own swap, and X (on the Pro or Classic Controller, or the GamePad) moves it to the GamePad. The plugin notices a change of controller, at most once every 3 seconds, and moves the Home to the TV for the new one.
+- **Nothing is changed at startup.** The place is saved in `HomeSwap.json` (`seen_home_at`, `seen_pad`) and read back at boot, so the Home is where it was after a shutdown or an app. The plugin sends no X at boot. Back from an app it checks once that the menu still has the layout the place needs.
+- X is always hidden from the menu in the Home. When the menu's own swap has to change, the plugin presses X for it and reads the screens until the layout matches (the check of 0.4.6, now toward either layout).
+- The plugin menu item now switches off everything in the Home, X included.
+
+### Removed
+- The third layout and the start check that forced the streamed Home at every menu start. `seen_x_state` in `HomeSwap.json` is replaced by `seen_home_at` and `seen_pad`.
+
+### Not tried on hardware
+- Detection of the Classic Controller and the Wii Remote, and the injected press toward the menu's own swap (the check of 0.4.6 only pressed toward the normal layout).
+
 ## [0.4.6] - 2026-12-17
 
 ### Changed

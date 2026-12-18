@@ -4,13 +4,32 @@
 
 int main()
 {
-    // The plugin swaps only in state A, in the Home, enabled, with the config menu closed.
-    assert(shouldSwap(true, false, true, XState::PluginSwap));
-    assert(!shouldSwap(false, false, true, XState::PluginSwap)); // plugin disabled
-    assert(!shouldSwap(true, true, true, XState::PluginSwap));   // Aroma config menu open
-    assert(!shouldSwap(true, false, false, XState::PluginSwap)); // game or other app
-    assert(!shouldSwap(true, false, true, XState::Original));    // B: original screens
-    assert(!shouldSwap(true, false, true, XState::NativeSwap));  // C: the menu swaps by itself
+    const HomeState padOnTv{Pad::GamePad, HomeAt::OnTv};
+    const HomeState otherOnTv{Pad::Other, HomeAt::OnTv};
+    const HomeState padOnPad{Pad::GamePad, HomeAt::OnGamePad};
+    const HomeState otherOnPad{Pad::Other, HomeAt::OnGamePad};
+
+    // The plugin only owns the controllers in the Home, enabled, with the config menu closed.
+    assert(isOurs(true, false, true));
+    assert(!isOurs(false, false, true));  // plugin disabled
+    assert(!isOurs(true, true, true));    // Aroma config menu open
+    assert(!isOurs(true, false, false));  // game or other app
+
+    // The plugin swaps the scan targets only for the Home on the TV with the GamePad in use. With
+    // another controller the menu's own swap does it, and on the GamePad nothing swaps.
+    assert(shouldSwap(true, padOnTv));
+    assert(!shouldSwap(true, otherOnTv));
+    assert(!shouldSwap(true, padOnPad));
+    assert(!shouldSwap(true, otherOnPad));
+    assert(!shouldSwap(false, padOnTv));
+    assert(!shouldSwap(true, HomeState{}));                   // nothing seen yet
+
+    // The layout the menu has to draw for each state; no controller seen yet: leave it alone.
+    assert(wantedLayout(padOnTv) == Layout::Normal);          // the plugin swaps, the menu is normal
+    assert(wantedLayout(otherOnTv) == Layout::Swapped);       // the menu swaps
+    assert(wantedLayout(padOnPad) == Layout::Normal);
+    assert(wantedLayout(otherOnPad) == Layout::Normal);
+    assert(wantedLayout(HomeState{}) == Layout::Unknown);
 
     assert(swappedTarget(true, kScanTV) == kScanDRC);
     assert(swappedTarget(true, kScanDRC) == kScanTV);
@@ -18,99 +37,99 @@ int main()
     assert(swappedTarget(false, kScanDRC) == kScanDRC);
     assert(swappedTarget(true, kScanTV | kScanDRC) == (kScanTV | kScanDRC)); // combined targets untouched
 
-    // X cycles A -> B -> C -> A.
-    assert(nextXState(XState::PluginSwap) == XState::Original);
-    assert(nextXState(XState::Original) == XState::NativeSwap);
-    assert(nextXState(XState::NativeSwap) == XState::PluginSwap);
-
-    // One physical press reaches the plugin several times (every reader of the GamePad gets the
-    // same trigger). The copies arrive within a few milliseconds and must move the state once.
+    // The first controller seen puts the Home on the TV, and nothing happens before that.
     {
-        XTracker t;
+        HomeState h;
+        assert(!padSeen(h, Pad::None, 0) && h.at == HomeAt::Untouched);
+        assert(padSeen(h, Pad::GamePad, 100));
+        assert(h.pad == Pad::GamePad && h.at == HomeAt::OnTv);
+        assert(!padSeen(h, Pad::GamePad, 200));                // same controller: no change
+    }
+
+    // A change of controller sends the Home to the TV for the new one, even from the GamePad side,
+    // but not twice within the pause, so two devices in use together do not flip the screens.
+    {
+        HomeState h{Pad::GamePad, HomeAt::OnGamePad, 1000};
+        assert(!padSeen(h, Pad::Other, 1000 + kPadSwitchMs - 1));
+        assert(h.pad == Pad::GamePad && h.at == HomeAt::OnGamePad);
+        assert(padSeen(h, Pad::Other, 1000 + kPadSwitchMs));
+        assert(h.pad == Pad::Other && h.at == HomeAt::OnTv && h.changed == 1000 + kPadSwitchMs);
+        assert(padSeen(h, Pad::GamePad, 1000 + 2 * kPadSwitchMs));
+        assert(h.pad == Pad::GamePad && h.at == HomeAt::OnTv);
+    }
+
+    // X flips the Home between the TV and the GamePad, and is hidden from the menu every time, hold
+    // and release included. One press reaches the plugin several times (every reader of the GamePad
+    // gets the same trigger): the copies arrive within a few milliseconds and flip it once.
+    {
+        HomeState h{Pad::GamePad, HomeAt::OnTv};
         for (int copy = 0; copy < 3; copy++) {
             uint32_t hold = kButtonX | 0x1, trigger = kButtonX, release = 0;
-            trackX(t, 1000 + copy, true, false, hold, trigger, release);
-            assert(!(hold & kButtonX) && !(trigger & kButtonX)); // A: hidden from the menu
+            assert(trackX(h, 1000 + copy, true, hold, trigger, release, kButtonX) == (copy == 0));
+            assert(!(hold & kButtonX) && !(trigger & kButtonX)); // hidden from the menu
             assert(hold & 0x1);                                  // other buttons pass
         }
-        assert(t.state == XState::Original);                     // A -> B, once
+        assert(h.at == HomeAt::OnGamePad);
         uint32_t hold = kButtonX, trigger = 0, release = 0;      // still held
-        trackX(t, 1100, true, false, hold, trigger, release);
-        assert(hold == 0);
+        assert(!trackX(h, 1100, true, hold, trigger, release, kButtonX) && hold == 0);
         hold = 0; trigger = 0; release = kButtonX;               // let go
-        trackX(t, 1200, true, false, hold, trigger, release);
-        assert(release == 0 && t.state == XState::Original);
+        assert(!trackX(h, 1200, true, hold, trigger, release, kButtonX) && release == 0);
+        assert(h.at == HomeAt::OnGamePad);
+
+        trigger = kButtonX;                                      // a new press, well apart
+        assert(trackX(h, 5000, true, hold, trigger, release, kButtonX));
+        assert(h.at == HomeAt::OnTv && trigger == 0);
     }
 
-    // Next presses (well apart): B -> C and C -> A pass X on, so the menu runs its own swap, and
-    // every copy of the press, plus its hold and release, is passed the same way.
+    // A second press inside the debounce window is the same press.
     {
-        XTracker t{XState::Original, 0, false, false};
-        for (int press = 0; press < 2; press++) {
-            const uint64_t at = 5000 + 1000 * press;
-            for (int copy = 0; copy < 3; copy++) {
-                uint32_t hold = kButtonX, trigger = kButtonX, release = 0;
-                trackX(t, at + copy, true, false, hold, trigger, release);
-                assert(hold == kButtonX && trigger == kButtonX);
-            }
-            uint32_t hold = kButtonX, trigger = 0, release = 0;
-            trackX(t, at + 100, true, false, hold, trigger, release);
-            assert(hold == kButtonX);
-            hold = 0; trigger = 0; release = kButtonX;
-            trackX(t, at + 200, true, false, hold, trigger, release);
-            assert(release == kButtonX);
-        }
-        assert(t.state == XState::PluginSwap);                   // B -> C -> A
-    }
-
-    // A second press inside the debounce window is the same press: no state change.
-    {
-        XTracker t;
+        HomeState h{Pad::GamePad, HomeAt::OnTv};
         uint32_t hold = kButtonX, trigger = kButtonX, release = 0;
-        trackX(t, 1000, true, false, hold, trigger, release);
+        trackX(h, 1000, true, hold, trigger, release, kButtonX);
         hold = kButtonX; trigger = kButtonX; release = 0;
-        trackX(t, 1000 + kPressDebounceMs - 1, true, false, hold, trigger, release);
-        assert(t.state == XState::Original);
+        assert(!trackX(h, 1000 + kPressDebounceMs - 1, true, hold, trigger, release, kButtonX));
+        assert(h.at == HomeAt::OnGamePad);
         hold = kButtonX; trigger = kButtonX; release = 0;
-        trackX(t, 1000 + kPressDebounceMs, true, false, hold, trigger, release);
-        assert(t.state == XState::NativeSwap);
+        assert(trackX(h, 1000 + kPressDebounceMs, true, hold, trigger, release, kButtonX));
+        assert(h.at == HomeAt::OnTv);
     }
 
     // Other buttons and the idle frame change nothing.
     {
-        XTracker t;
+        HomeState h{Pad::GamePad, HomeAt::OnTv};
         uint32_t hold = 0x1, trigger = 0x1, release = 0;
-        trackX(t, 0, true, false, hold, trigger, release);
-        assert(t.state == XState::PluginSwap && hold == 0x1 && trigger == 0x1);
+        assert(!trackX(h, 0, true, hold, trigger, release, kButtonX));
+        assert(h.at == HomeAt::OnTv && hold == 0x1 && trigger == 0x1);
         hold = 0; trigger = 0;
-        trackX(t, 0, true, false, hold, trigger, release);
-        assert(t.state == XState::PluginSwap);
+        assert(!trackX(h, 0, true, hold, trigger, release, kButtonX) && h.at == HomeAt::OnTv);
     }
 
-    // Outside the Home, or with the config menu open, X is untouched and the state stays.
+    // Outside the Home, with the plugin off or with the config menu open, X is untouched.
     {
-        XTracker t;
+        HomeState h{Pad::GamePad, HomeAt::OnTv};
         uint32_t hold = kButtonX, trigger = kButtonX, release = 0;
-        trackX(t, 0, false, false, hold, trigger, release);      // game or other app
-        assert(t.state == XState::PluginSwap && hold == kButtonX && trigger == kButtonX);
-        trackX(t, 0, true, true, hold, trigger, release);        // config menu open
-        assert(t.state == XState::PluginSwap && hold == kButtonX && trigger == kButtonX);
+        assert(!trackX(h, 0, false, hold, trigger, release, kButtonX));
+        assert(h.at == HomeAt::OnTv && hold == kButtonX && trigger == kButtonX);
     }
 
-    // A Pro or Classic Controller reports X in its own bit. It drives the same cycle, so a press
-    // there cannot make the menu swap behind the plugin's back (which left only two layouts).
+    // A Pro or Classic Controller reports X in its own bit and flips the Home the same way; the
+    // GamePad's bit means nothing there.
     {
-        XTracker t;
-        const XState expected[] = {XState::Original, XState::NativeSwap, XState::PluginSwap};
-        for (int press = 0; press < 3; press++) {
-            uint32_t hold = kKpadButtonX, trigger = kKpadButtonX, release = 0;
-            trackX(t, 1000 * press, true, false, hold, trigger, release, kKpadButtonX);
-            assert(t.state == expected[press]);
-            assert((trigger == 0) == (press == 0)); // hidden leaving A, passed leaving B and C
-        }
-        uint32_t hold = kButtonX, trigger = kButtonX, release = 0; // the GamePad's bit means nothing here
-        trackX(t, 9000, true, false, hold, trigger, release, kKpadButtonX);
-        assert(t.state == XState::PluginSwap && trigger == kButtonX);
+        HomeState h{Pad::Other, HomeAt::OnTv};
+        uint32_t hold = kKpadButtonX, trigger = kKpadButtonX, release = 0;
+        assert(trackX(h, 1000, true, hold, trigger, release, kKpadButtonX));
+        assert(h.at == HomeAt::OnGamePad && trigger == 0 && hold == 0);
+        hold = kButtonX; trigger = kButtonX; release = 0;
+        assert(!trackX(h, 9000, true, hold, trigger, release, kKpadButtonX));
+        assert(h.at == HomeAt::OnGamePad && trigger == kButtonX);
+    }
+
+    // With no X (a Wii Remote) the X bit 0 changes nothing and nothing is hidden.
+    {
+        HomeState h{Pad::Other, HomeAt::OnTv};
+        uint32_t hold = 0xFFFF, trigger = 0xFFFF, release = 0xFFFF;
+        assert(!trackX(h, 0, true, hold, trigger, release, 0));
+        assert(hold == 0xFFFF && trigger == 0xFFFF && release == 0xFFFF && h.at == HomeAt::OnTv);
     }
 
     // The Home grid is recognised by two icons of its footer, whatever the shade the screen gives.
@@ -126,27 +145,38 @@ int main()
     assert(layoutOf(false, false) == Layout::Unknown); // loading, or mid animation
     assert(layoutOf(true, true) == Layout::Unknown);
 
-    // Nothing runs unless the menu has just started.
+    // Nothing runs until a target is set.
     {
         LayoutSync idle;
         syncSaw(idle, Layout::Swapped, 0);
-        assert(syncStep(idle, 0) == Inject::None && !syncOwnsX(idle) && !syncHoldsSwap(idle));
+        assert(syncStep(idle, 0) == Inject::None && !idle.active && !syncHoldsSwap(idle));
+        syncStart(idle, Layout::Unknown);                // no controller seen yet: nothing to do
+        assert(!idle.active);
     }
 
-    // A normal start: two readings in a row end it, and no X is ever sent.
+    // The menu already draws what is wanted: two readings in a row end it, and no X is ever sent.
     {
-        LayoutSync s{true};
+        LayoutSync s;
+        syncStart(s, Layout::Normal);
         syncSaw(s, Layout::Unknown, 0);
         syncSaw(s, Layout::Normal, 250);
-        assert(syncOwnsX(s));
+        assert(s.active);
         syncSaw(s, Layout::Normal, 500);
-        assert(!s.active && !syncOwnsX(s) && syncStep(s, 600) == Inject::None);
+        assert(!s.active && syncStep(s, 600) == Inject::None);
+    }
+    {
+        LayoutSync s;                                    // the same, for the menu's own swap
+        syncStart(s, Layout::Swapped);
+        syncSaw(s, Layout::Swapped, 0);
+        syncSaw(s, Layout::Swapped, 250);
+        assert(!s.active && s.presses == 0);
     }
 
-    // A swapped start: two readings, one press (press, hold, release), a pause for the menu to
-    // animate, then it is read again.
+    // The menu draws the other layout: two readings, one press (press, hold, release), a pause for
+    // the menu to animate, then it is read again. Wanted Normal, the menu swapped:
     {
-        LayoutSync s{true};
+        LayoutSync s;
+        syncStart(s, Layout::Normal);
         syncSaw(s, Layout::Swapped, 0);
         assert(syncHoldsSwap(s));                        // the TV keeps the Home meanwhile
         assert(syncStep(s, 10) == Inject::None);         // once is not enough
@@ -165,10 +195,48 @@ int main()
         syncSaw(s, Layout::Normal, 400 + kPressSettleMs + 250);
         assert(!s.active && s.presses == 1);
     }
+    // Wanted Swapped, the menu normal: one press the other way round.
+    {
+        LayoutSync s;
+        syncStart(s, Layout::Swapped);
+        syncSaw(s, Layout::Normal, 0);
+        syncSaw(s, Layout::Normal, 250);
+        assert(syncStep(s, 260) == Inject::Press);
+        for (uint32_t i = 1; i < kPressHoldReads; i++) {
+            assert(syncStep(s, 260 + i) == Inject::Hold);
+        }
+        assert(syncStep(s, 400) == Inject::Release);
+        syncSaw(s, Layout::Swapped, 400 + kPressSettleMs);
+        syncSaw(s, Layout::Swapped, 400 + kPressSettleMs + 250);
+        assert(!s.active && s.presses == 1);
+    }
+
+    // A change of mind retargets the check: the count starts again, a press going out finishes and
+    // the pause for the animation still holds, so no press goes into a moving menu.
+    {
+        LayoutSync s;
+        syncStart(s, Layout::Swapped);
+        syncSaw(s, Layout::Normal, 0);
+        syncSaw(s, Layout::Normal, 250);
+        assert(syncStep(s, 260) == Inject::Press);
+        syncStart(s, Layout::Normal);                    // the player pressed X again
+        assert(s.presses == 0 && s.active);
+        for (uint32_t i = 1; i < kPressHoldReads; i++) {
+            assert(syncStep(s, 260 + i) == Inject::Hold);
+        }
+        assert(syncStep(s, 400) == Inject::Release);
+        syncSaw(s, Layout::Swapped, 500);                // inside the pause: no new press
+        syncSaw(s, Layout::Swapped, 750);
+        assert(!s.pressWanted && syncStep(s, 760) == Inject::None);
+        syncSaw(s, Layout::Swapped, 400 + kPressSettleMs);
+        syncSaw(s, Layout::Swapped, 400 + kPressSettleMs + 250);
+        assert(s.pressWanted);                           // it did not take: press again
+    }
 
     // A menu that ignores the press gets it again, a few times at most.
     {
-        LayoutSync s{true};
+        LayoutSync s;
+        syncStart(s, Layout::Normal);
         uint64_t now = 0;
         for (int i = 0; i < 200 && s.active; i++, now += kSampleMs) {
             syncSaw(s, Layout::Swapped, now);
@@ -178,9 +246,10 @@ int main()
         assert(!s.active && s.presses == kMaxPresses);
     }
 
-    // A screen that is never recognised ends the check, so X is not held back for good.
+    // A screen that is never recognised ends the check.
     {
-        LayoutSync s{true};
+        LayoutSync s;
+        syncStart(s, Layout::Normal);
         syncSaw(s, Layout::Unknown, 100);
         syncSaw(s, Layout::Unknown, 100 + kSyncGiveUpMs - 1);
         assert(s.active);
@@ -190,7 +259,8 @@ int main()
 
     // A press that never went out (GamePad off) is dropped with the check, not sent later.
     {
-        LayoutSync s{true};
+        LayoutSync s;
+        syncStart(s, Layout::Normal);
         syncSaw(s, Layout::Swapped, 0);
         syncSaw(s, Layout::Swapped, 250);
         syncSaw(s, Layout::Swapped, kSyncGiveUpMs);
